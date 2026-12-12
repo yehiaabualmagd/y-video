@@ -7,18 +7,14 @@ import android.content.pm.PackageManager
 object IconSwitcher {
     private val aliases = arrayOf(".OceanAlias", ".SunsetAlias", ".RoseAlias")
 
-    /** Enables the palette's launcher-icon alias, disables the others.
-     *  MainActivity's own entry stays enabled (the violet default icon). */
+    /** One launcher icon since 0.6.6: the chosen prism mark on MainActivity.
+     *  The per-palette aliases stay disabled so only one icon is ever shown. */
     fun apply(context: Context, palette: Int) {
         try {
             val pm = context.packageManager
             val pkg = context.packageName
             aliases.forEachIndexed { i, alias ->
-                val state = if (palette == i + 1) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
+                val state = PackageManager.COMPONENT_ENABLED_STATE_DISABLED
                 pm.setComponentEnabledSetting(
                     ComponentName(pkg, pkg + alias),
                     state,
