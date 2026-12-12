@@ -29,6 +29,11 @@ class Prefs(context: Context) {
         }
     }
 
+    /** Key of the last video the player opened (for the home Continue watching card). */
+    var lastPlayed: String
+        get() = sp.getString("last_played", "") ?: ""
+        set(v) = sp.edit().putString("last_played", v).apply()
+
     fun clearResumePos(uriKey: String) = saveResumePos(uriKey, 0L)
 
     /** All resume positions parsed once (cheap for grids). */
@@ -175,6 +180,17 @@ class Prefs(context: Context) {
     var playerOrientation: Int
         get() = sp.getInt("player_orientation", 6)
         set(v) = sp.edit().putInt("player_orientation", v).apply()
+
+    /** One-time: 0.6.2 makes Rose Dusk (palette 3) the default look. */
+    fun migrateRoseDusk() {
+        if (!sp.getBoolean("rosedusk_v1", false)) {
+            sp.edit().putInt("palette", 3).putBoolean("rosedusk_v1", true).apply()
+        }
+    }
+
+    var debugScrub: Boolean
+        get() = sp.getBoolean("debug_scrub_v2", false)
+        set(v) = sp.edit().putBoolean("debug_scrub_v2", v).apply()
 
     var autoNext: Boolean
         get() = sp.getBoolean("auto_next", true)

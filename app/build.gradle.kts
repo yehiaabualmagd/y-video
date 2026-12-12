@@ -14,8 +14,8 @@ android {
         applicationId = "com.cinematy.video"
         minSdk = 26
         targetSdk = 34
-        versionCode = 24
-        versionName = "0.5.10"
+        versionCode = 34
+        versionName = "0.6.6"
         resourceConfigurations += setOf("en", "ar")
         vectorDrawables { useSupportLibrary = true }
         buildConfigField(

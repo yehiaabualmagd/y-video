@@ -66,6 +66,11 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        run {
+            val lpr = window.attributes
+            lpr.rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+            window.attributes = lpr
+        }
         super.onCreate(savedInstanceState)
         CrashReporter.install(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -79,6 +84,7 @@ class MainActivity : androidx.appcompat.app.AppCompatActivity() {
         }
         com.cinematy.video.ui.theme.UiThemeState.themePref =
             com.cinematy.video.data.Prefs(this).theme
+        com.cinematy.video.data.Prefs(this).migrateRoseDusk()
         com.cinematy.video.ui.theme.UiThemeState.palettePref =
             com.cinematy.video.data.Prefs(this).palette
         IconSwitcher.apply(this, com.cinematy.video.data.Prefs(this).palette)

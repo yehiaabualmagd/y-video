@@ -115,21 +115,26 @@ val Palettes = listOf(
         lightBg = listOf(Color(0xFFFFF6F0), Color(0xFFFDEEE6), Color(0xFFFAE6DE)),
         accents = listOf(Color(0xFFFF6D00), Color(0xFFFF9E40), Color(0xFFFF5252)),
     ),
-    // 3: Rose (pink -> gold)
+    // 3: Rose Dusk (dark plum, rose -> amber). Default look since 0.6.2
     Palette(
         darkScheme = darkScheme(
-            Color(0xFFFF8AB3), Color(0xFF4E2233), Color(0xFFFFD9E3),
-            Color(0xFFFFD180), Color(0xFF4E3A14), Color(0xFFFFECC9),
-            Color(0xFFF48FB1), Color(0xFF4A2436), Color(0xFFFFDCE6),
+            Color(0xFFFF7A90), Color(0xFF4A1F2C), Color(0xFFFFD9E0),
+            Color(0xFFFDBA74), Color(0xFF4A3014), Color(0xFFFFE6C9),
+            Color(0xFFFB923C), Color(0xFF4A2A14), Color(0xFFFFE0C9),
+        ).copy(
+            background = Color(0xFF0E070E),
+            surface = Color(0xFF1C1018),
+            surfaceVariant = Color(0xFF2A1520),
+            outline = Color(0xFF4A2A38),
         ),
         lightScheme = lightScheme(
             Color(0xFFC2185B), Color(0xFFFFD9E5), Color(0xFF4A0020),
             Color(0xFF9A7400), Color(0xFFFFEFC4), Color(0xFF3A2C00),
             Color(0xFFD81B60), Color(0xFFFFDEE8), Color(0xFF44001E),
         ),
-        darkBg = listOf(Color(0xFF2B1020), Color(0xFF331224), Color(0xFF1B0A18)),
+        darkBg = listOf(Color(0xFF1B0F1B), Color(0xFF150A15), Color(0xFF0B050B)),
         lightBg = listOf(Color(0xFFFDF2F7), Color(0xFFFAEBF2), Color(0xFFF5E4EE)),
-        accents = listOf(Color(0xFFEC407A), Color(0xFFF48FB1), Color(0xFFFFCA66)),
+        accents = listOf(Color(0xFFF43F5E), Color(0xFFFB6A55), Color(0xFFFB923C)),
     ),
 )
 

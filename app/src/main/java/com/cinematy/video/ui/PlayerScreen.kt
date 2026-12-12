@@ -64,6 +64,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.flow.conflate
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
@@ -199,6 +202,8 @@ fun PlayerScreen(activity: PlayerActivity) {
     var indicator by remember { mutableStateOf<Indicator?>(null) }
     var seekSide by remember { mutableStateOf(0) } // -1 left, 0 center, 1 right
     var seekPreview by remember { mutableStateOf<Long?>(null) }
+    var arrowSide by remember { mutableStateOf(0) }   // double-tap arrow: -1 left, 1 right
+    var arrowKey by remember { mutableStateOf(0) }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
 
     var speed by remember { mutableStateOf(player.playbackParameters.speed) }
@@ -212,7 +217,7 @@ fun PlayerScreen(activity: PlayerActivity) {
         previewReady = try {
             val u = player.currentMediaItem?.localConfiguration?.uri
             if (u != null) {
-                previewRetriever.setDataSource(context, u)
+                withContext(Dispatchers.IO) { previewRetriever.setDataSource(context, u) }
                 true
             } else false
         } catch (_: Throwable) {
@@ -222,18 +227,169 @@ fun PlayerScreen(activity: PlayerActivity) {
     DisposableEffect(Unit) {
         onDispose { try { previewRetriever.release() } catch (_: Throwable) {} }
     }
-    LaunchedEffect(scrubTargetMs) {
-        val t = scrubTargetMs
-        if (t >= 0 && previewReady) {
-            delay(120)
-            scrubBitmap = withContext(Dispatchers.IO) {
-                try {
-                    previewRetriever.getFrameAtTime(
-                        t * 1000,
-                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    )
-                } catch (_: Throwable) {
-                    null
+    // filmstrip: tiered thumbnails around the playhead, nearest first, exact frames
+    // L0 160x90 every 4 s (+-120 s), L1 192x108 every 2 s (+-60 s), L2 256x144 every 1 s (+-60 s)
+    val thumbCache = remember {
+        object : android.util.LruCache<Int, android.graphics.Bitmap>(48 * 1024 * 1024) {
+            override fun sizeOf(k: Int, v: android.graphics.Bitmap) = v.byteCount
+        }
+    }
+    val dbgOn = remember { prefs.debugScrub }
+    var dbgFs by remember { mutableStateOf("") }
+    var dbgSrc by remember { mutableStateOf("") }
+    var releaseHold by remember { mutableStateOf(false) }
+    LaunchedEffect(releaseHold) {
+        if (releaseHold) {
+            delay(300)
+            releaseHold = false
+            if (scrubTargetMs < 0) scrubBitmap = null
+        }
+    }
+    LaunchedEffect(currentKey, previewReady) {
+        if (!previewReady) return@LaunchedEffect
+        thumbCache.evictAll()
+        val u = player.currentMediaItem?.localConfiguration?.uri ?: return@LaunchedEffect
+        val r = android.media.MediaMetadataRetriever()
+        val tried = HashSet<Long>()
+        val tiers = arrayOf(
+            intArrayOf(4, 160, 90, 120, 0),   // keyframe-snapped: fast, fills first
+            intArrayOf(2, 192, 108, 60, 1),   // exact frames, upgrade the coarse ones
+            intArrayOf(1, 256, 144, 60, 1),
+        )
+        var lastDecMs = 0L
+        try {
+            val ok = withContext(Dispatchers.IO) {
+                try { r.setDataSource(context, u); true } catch (_: Throwable) { false }
+            }
+            if (!ok) return@LaunchedEffect
+            while (true) {
+                if (scrubTargetMs >= 0) { delay(200); continue }   // don't compete with a live scrub
+                val centre = (player.currentPosition / 1000).toInt()
+                val maxSec = (player.duration.coerceAtLeast(0) / 1000).toInt()
+                fun needs(sec: Int, w: Int): Boolean {
+                    if (sec < 0 || sec > maxSec) return false
+                    if (tried.contains(sec * 1000L + w)) return false
+                    val b = thumbCache.get(sec)
+                    return b == null || b.width < w
+                }
+                var pick = -1
+                var pw = 0
+                var ph = 0
+                var pm = 1
+                for (t in tiers) {
+                    val step = t[0]
+                    val base = (centre / step) * step
+                    var k = 0
+                    while (k * step <= t[3] && pick < 0) {
+                        if (needs(base + k * step, t[1])) pick = base + k * step
+                        else if (k > 0 && needs(base - k * step, t[1])) pick = base - k * step
+                        k++
+                    }
+                    if (pick >= 0) { pw = t[1]; ph = t[2]; pm = t[4]; break }
+                }
+                if (dbgOn) {
+                    val sb = StringBuilder("film ")
+                    for ((i, t) in tiers.withIndex()) {
+                        var tot = 0
+                        var done = 0
+                        val base = (centre / t[0]) * t[0]
+                        var q = base - t[3]
+                        while (q <= base + t[3]) {
+                            if (q in 0..maxSec) {
+                                tot++
+                                val b = thumbCache.get(q)
+                                if (b != null && b.width >= t[1]) done++
+                            }
+                            q += t[0]
+                        }
+                        sb.append("L").append(i).append(' ').append(done).append('/').append(tot).append("  ")
+                    }
+                    sb.append(thumbCache.size() / (1024 * 1024)).append("MB  dec ").append(lastDecMs).append("ms")
+                    dbgFs = sb.toString()
+                }
+                if (pick < 0) { delay(1500); continue }
+                tried.add(pick * 1000L + pw)
+                val t0 = android.os.SystemClock.uptimeMillis()
+                val bmp = withContext(Dispatchers.IO) {
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 27)
+                            r.getScaledFrameAtTime(pick * 1_000_000L,
+                                if (pm == 0) android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                                else android.media.MediaMetadataRetriever.OPTION_CLOSEST, pw, ph)
+                        else null
+                    } catch (_: Throwable) { null }
+                }
+                lastDecMs = android.os.SystemClock.uptimeMillis() - t0
+                if (bmp != null) thumbCache.put(pick, bmp)
+                delay(20)
+            }
+        } finally {
+            try { r.release() } catch (_: Throwable) {}
+        }
+    }
+    LaunchedEffect(Unit) {
+        // one worker: always decode the LATEST target, never cancel a decode that is
+        // already running (cancel-on-every-move starved the preview while the finger moved)
+        snapshotFlow { scrubTargetMs }.conflate().collect { t0 ->
+            if (t0 >= 0 && previewReady) {
+                var t = t0
+                var exactDone = false
+                while (t >= 0) {
+                    val tt = t
+                    // instant: nearest ready filmstrip frame (within 5 s); live decode only if none
+                    var hit = false
+                    run {
+                        val sec = (tt / 1000).toInt()
+                        var dd = 0
+                        while (dd <= 5 && !hit) {
+                            var cb = thumbCache.get(sec + dd)
+                            if ((cb == null || cb.width <= 1) && dd > 0) cb = thumbCache.get(sec - dd)
+                            if (cb != null && cb.width > 1) {
+                                scrubBitmap = cb
+                                hit = true
+                                if (dbgOn) dbgSrc = "scrub: film " + cb.width + "px d=" + dd + "s"
+                            }
+                            dd++
+                        }
+                    }
+                    val frame = if (hit) null else withContext(Dispatchers.IO) {
+                        try {
+                            if (android.os.Build.VERSION.SDK_INT >= 27) {
+                                previewRetriever.getScaledFrameAtTime(
+                                    tt * 1000,
+                                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                    640, 360,
+                                )
+                            } else {
+                                previewRetriever.getFrameAtTime(
+                                    tt * 1000,
+                                    android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                )
+                            }
+                        } catch (_: Throwable) { null }
+                    }
+                    if (hit) kotlinx.coroutines.yield()
+                    else if (dbgOn) dbgSrc = "scrub: live keyframe"
+                    if (scrubTargetMs < 0) break   // gesture ended while decoding
+                    if (frame != null) scrubBitmap = frame
+                    if (scrubTargetMs == tt) {
+                        // finger rested here: refine to the exact frame once
+                        if (exactDone) break
+                        delay(150)
+                        if (scrubTargetMs != tt) { exactDone = false; t = scrubTargetMs; continue }
+                        val ex = withContext(Dispatchers.IO) {
+                            try {
+                                previewRetriever.getFrameAtTime(
+                                    tt * 1000,
+                                    android.media.MediaMetadataRetriever.OPTION_CLOSEST,
+                                )
+                            } catch (_: Throwable) { null }
+                        }
+                        if (scrubTargetMs == tt && ex != null) { scrubBitmap = ex; if (dbgOn) dbgSrc = "scrub: exact frame" }
+                        break
+                    } else {
+                        t = scrubTargetMs      // finger moved on: decode the newest target next
+                    }
                 }
             }
         }
@@ -529,6 +685,30 @@ fun PlayerScreen(activity: PlayerActivity) {
                 .graphicsLayer { scaleX = scale; scaleY = scale },
         )
 
+        // swipe-scrub live frame: the decoder is too slow to show frames at finger speed,
+        // so draw the retriever's keyframe for the target time over the video while swiping
+        run {
+            val sb = scrubBitmap
+            if ((seekPreview != null || dragging || releaseHold) && sb != null) {
+                Image(
+                    bitmap = sb.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
+
+        if (dbgOn) {
+            Text(
+                dbgFs + "\n" + dbgSrc,
+                color = Color(0xFFFFD180),
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 96.dp),
+            )
+        }
+
         // night mode dim
         if (nightMode) {
             Box(Modifier.fillMaxSize().background(Color(0xB3000000)))
@@ -558,19 +738,15 @@ fun PlayerScreen(activity: PlayerActivity) {
                                 when {
                                     offset.x < w * 0.35f -> {
                                         if (seekRtl) player.seekForward() else player.seekBack()
-                                        seekSide = -1
-                                        indicator = Indicator.Note(if (seekRtl) "+10s" else "-10s")
-                                        haptics.performHapticFeedback(
-                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-                                        )
+                                        arrowSide = -1
+                                        arrowKey++
+                                        tapHaptic(view)
                                     }
                                     offset.x > w * 0.65f -> {
                                         if (seekRtl) player.seekBack() else player.seekForward()
-                                        seekSide = 1
-                                        indicator = Indicator.Note(if (seekRtl) "-10s" else "+10s")
-                                        haptics.performHapticFeedback(
-                                            androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-                                        )
+                                        arrowSide = 1
+                                        arrowKey++
+                                        tapHaptic(view)
                                     }
                                     else -> {
                                         if (player.isPlaying) player.pause() else player.play()
@@ -603,6 +779,9 @@ fun PlayerScreen(activity: PlayerActivity) {
                             val startVol = if (volume > 1f) volume else systemVolumeFraction(am)
                             var startDist = 0f
                             var startScale = scale
+                            var swipeScrubbing = false
+                            var swipeWasPlaying = false
+                            var lastSwipeSeek = 0L
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val pressed = event.changes.filter { it.pressed }
@@ -614,9 +793,14 @@ fun PlayerScreen(activity: PlayerActivity) {
                                         if (indicator == Indicator.Note("2x")) indicator = null
                                     }
                                     if (mode == 1) {
+                                        player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
                                         player.seekTo(previewPos.coerceIn(0, duration.coerceAtLeast(1)))
+                                        if (swipeScrubbing && swipeWasPlaying) player.play()
+                                        swipeScrubbing = false
                                     }
                                     seekPreview = null
+                                    scrubTargetMs = -1L
+                                    releaseHold = true
                                     break
                                 }
                                 if (pressed.size >= 2) {
@@ -627,6 +811,13 @@ fun PlayerScreen(activity: PlayerActivity) {
                                             (p0.y - p1.y) * (p0.y - p1.y)
                                     )
                                     if (mode != 3) {
+                                        if (swipeScrubbing) {
+                                            player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT)
+                                            player.seekTo(startPos)
+                                            if (swipeWasPlaying) player.play()
+                                            swipeScrubbing = false
+                                            seekPreview = null
+                                        }
                                         mode = 3
                                         startDist = d
                                         startScale = scale
@@ -655,6 +846,19 @@ fun PlayerScreen(activity: PlayerActivity) {
                                             previewPos = (startPos + seekMs.toLong())
                                                 .coerceIn(0, duration.coerceAtLeast(1))
                                             seekPreview = previewPos
+                                            scrubTargetMs = previewPos
+                                            if (!swipeScrubbing) {
+                                                // live scrub: silent (paused), cheap keyframe seeks, exact on release
+                                                swipeScrubbing = true
+                                                swipeWasPlaying = player.playWhenReady
+                                                player.pause()
+                                                player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+                                            }
+                                            val nowSw = android.os.SystemClock.uptimeMillis()
+                                            if (!previewReady && nowSw - lastSwipeSeek >= 50L) {
+                                                lastSwipeSeek = nowSw
+                                                player.seekTo(previewPos)
+                                            }
                                             indicator = Indicator.Seek(previewPos - startPos)
                                             c.consume()
                                         }
@@ -719,6 +923,41 @@ fun PlayerScreen(activity: PlayerActivity) {
                         .background(Color(0xB3000000))
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                 )
+            }
+        }
+
+        // double-tap seek arrow: a rewind / forward pair that pops, drifts and fades
+        if (arrowKey > 0 && !inPip) {
+            key(arrowKey) {
+                val prog = remember { androidx.compose.animation.core.Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    prog.animateTo(1f, androidx.compose.animation.core.tween(420, easing = androidx.compose.animation.core.LinearEasing))
+                }
+                val forward = if (arrowSide < 0) seekRtl else !seekRtl
+                Box(
+                    Modifier
+                        .align(if (arrowSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                        .padding(horizontal = 56.dp)
+                        .graphicsLayer {
+                            val t = prog.value
+                            alpha = if (t < 0.2f) t / 0.2f else (1f - (t - 0.2f) / 0.8f).coerceIn(0f, 1f)
+                            val sc = 0.8f + 0.3f * t
+                            scaleX = sc
+                            scaleY = sc
+                            translationX = (if (forward) 1f else -1f) * 16.dp.toPx() * t
+                        }
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(Color(0x55000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (forward) CineIcons.FastForward else CineIcons.Rewind,
+                        null,
+                        tint = Color.White,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
             }
         }
 
@@ -797,11 +1036,11 @@ fun PlayerScreen(activity: PlayerActivity) {
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0x99000000), Color.Transparent)
+                            listOf(Color(0xB3000000), Color.Transparent)
                         )
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { activity.finish() }) {
@@ -810,10 +1049,11 @@ fun PlayerScreen(activity: PlayerActivity) {
                     Text(
                         title,
                         color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                     )
                     IconButton(onClick = { subPicker.launch(arrayOf("*/*")) }) {
                         Icon(CineIcons.ClosedCaption, stringResource(R.string.subtitle_file), tint = Color.White)
@@ -840,7 +1080,7 @@ fun PlayerScreen(activity: PlayerActivity) {
         }
 
         AnimatedVisibility(
-            visible = controlsVisible && !locked && !inPip,
+            visible = controlsVisible && !locked && !inPip && seekPreview == null && !dragging,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center),
@@ -856,14 +1096,21 @@ fun PlayerScreen(activity: PlayerActivity) {
                     Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(36.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(
+                                    com.cinematy.video.ui.theme.LocalAccents.current[0],
+                                    com.cinematy.video.ui.theme.LocalAccents.current[2],
+                                )
+                            )
+                        )
                         .clickable { tapHaptic(view); if (player.isPlaying) player.pause() else player.play() },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         if (isPlaying) CineIcons.Pause else Icons.Filled.PlayArrow,
                         stringResource(if (isPlaying) R.string.pause else R.string.play),
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(44.dp),
                     )
                 }
@@ -884,7 +1131,7 @@ fun PlayerScreen(activity: PlayerActivity) {
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0xB3000000))
+                            listOf(Color.Transparent, Color(0xD905030C))
                         )
                     )
                     .navigationBarsPadding()
@@ -945,7 +1192,7 @@ fun PlayerScreen(activity: PlayerActivity) {
                             dragValue = it
                             scrubTargetMs = (it * duration).toLong()
                             val now = android.os.SystemClock.uptimeMillis()
-                            if (duration > 0 && now - lastLiveSeek >= 130L) {
+                            if (duration > 0 && !previewReady && now - lastLiveSeek >= 50L) {
                                 lastLiveSeek = now
                                 player.seekTo(scrubTargetMs)
                             }
@@ -956,7 +1203,7 @@ fun PlayerScreen(activity: PlayerActivity) {
                             if (scrubWasPlaying) player.play()
                             dragging = false
                             scrubTargetMs = -1L
-                            scrubBitmap = null
+                            releaseHold = true
                         },
                         modifier = Modifier
                             .weight(1f)

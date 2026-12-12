@@ -126,7 +126,7 @@
     <string name="palette_violet">بنفسجي</string>
     <string name="palette_ocean">محيط</string>
     <string name="palette_sunset">غروب</string>
-    <string name="palette_rose">وردي</string>
+    <string name="palette_rose">وردي غروب</string>
     <string name="no_continue">مفيش حاجة تكملها لسه</string>
     <string name="no_new">مفيش فيديوهات جديدة</string>
     <string name="no_films">مفيش أفلام</string>
@@ -143,4 +143,6 @@
     <string name="move_failed">فشل النقل</string>
     <string name="unhidden">تمت الاستعادة</string>
     <string name="delete_videos_body">حذف %1$d فيديو؟</string>
+    <string name="debug_scrub">سطر فحص التقديم (من الفيديو الجاي)</string>
+    <string name="resume_card">كمّل المشاهدة</string>
 </resources>

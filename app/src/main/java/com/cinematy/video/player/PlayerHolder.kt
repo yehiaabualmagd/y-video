@@ -184,6 +184,7 @@ object PlayerHolder {
         val pos = p.currentPosition
         val dur = p.duration
         val prefs = Prefs(context)
+        if (key.isNotBlank() && prefs.lastPlayed != key) prefs.lastPlayed = key
         // streak: called every ~5s while the player screen is up; allow the
         // natural drift window (paused = 0 delta, 2x = up to ~10s per 5s tick)
         if (key != lastKey) {

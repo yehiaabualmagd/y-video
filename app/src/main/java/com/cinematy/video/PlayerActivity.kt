@@ -29,7 +29,19 @@ object PipState {
     val inPip = mutableStateOf(false)
 }
 
+
 class PlayerActivity : ComponentActivity() {
+
+    /** Exit is instant: no close animation, no rotation animation, nothing drawn over home. */
+    override fun finish() {
+        super.finish()
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
 
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(LocaleHelper.wrap(newBase))
@@ -38,6 +50,16 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashReporter.install(this)
+        run {
+            // screen rotation between landscape player and portrait home: jump, no animation
+            val lpr = window.attributes
+            lpr.rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT
+            window.attributes = lpr
+        }
+        // handling back ourselves also turns off the system back-to-home preview animation
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() { finish() }
+        })
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -68,7 +90,7 @@ class PlayerActivity : ComponentActivity() {
                     androidx.compose.ui.platform.LocalLayoutDirection provides
                         androidx.compose.ui.unit.LayoutDirection.Ltr,
                 ) {
-                    PlayerScreen(activity = this)
+                    PlayerScreen(activity = this@PlayerActivity)
                 }
             }
         }

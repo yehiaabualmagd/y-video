@@ -33,6 +33,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -461,6 +462,17 @@ fun HomeScreen() {
             ) v else null
         }
     }
+    val lastKeyTop = remember(videos, homeTick) { prefs.lastPlayed }
+    val resumeCard = remember(videos, resumeMapTop, lastKeyTop, continueTop) {
+        fun okPos(v: Video): Boolean {
+            val p = resumeMapTop[v.uri.toString()] ?: 0L
+            return p >= 1000L && (v.durationMs <= 0 || p < v.durationMs - 15_000L)
+        }
+        val byLast = videos.firstOrNull { it.uri.toString() == lastKeyTop && okPos(it) }
+        byLast ?: continueTop.firstOrNull()
+            ?: resumeMapTop.keys.toList().asReversed()
+                .firstNotNullOfOrNull { k -> videos.firstOrNull { it.uri.toString() == k && okPos(it) } }
+    }
     val filmsCountTop = remember(videos) { videos.count { it.durationMs >= 1_800_000L } }
     val shortsCountTop = remember(videos) { videos.count { it.durationMs in 1L until 1_800_000L } }
 
@@ -815,6 +827,8 @@ fun HomeScreen() {
                                 showTopCards = folderFilter == null,
                                 topFilter = topFilter,
                                 continueCount = continueTop.size,
+                                resumeVideo = resumeCard,
+                                resumeMs = resumeCard?.let { resumeMapTop[it.uri.toString()] } ?: 0L,
                                 favCount = favorites.size,
                                 filmsCount = filmsCountTop,
                                 shortsCount = shortsCountTop,
@@ -1388,6 +1402,8 @@ private fun VideoGrid(
     onQuery: (String) -> Unit,
     onPlay: (Int) -> Unit,
     onPlayVideo: (Video) -> Unit,
+    resumeVideo: Video? = null,
+    resumeMs: Long = 0L,
 ) {
     val context = LocalContext.current
     val thumbPhColor = androidx.compose.ui.graphics.lerp(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.primary, 0.22f)
@@ -1467,45 +1483,17 @@ private fun VideoGrid(
         } else {
         val resumeMap = remember(videos, homeTick) { prefs.getResumeMap() }
         if (showTopCards && barsVisible) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TopCard(
-                    Modifier.weight(1f),
-                    Icons.Filled.PlayArrow,
-                    stringResource(R.string.continue_watching),
-                    continueCount,
-                    topFilter == 1,
-                    listOf(Color(0xFF7C4DFF), Color(0xFFE040FB)),
-                ) { onTopFilter(if (topFilter == 1) 0 else 1) }
-                TopCard(
-                    Modifier.weight(1f),
-                    Icons.Filled.Star,
-                    stringResource(R.string.favorites),
-                    favCount,
-                    topFilter == 2,
-                    listOf(Color(0xFFE040FB), Color(0xFFFF7043)),
-                ) { onTopFilter(if (topFilter == 2) 0 else 2) }
-                TopCard(
-                    Modifier.weight(1f),
-                    CineIcons.Movie,
-                    stringResource(R.string.films),
-                    filmsCount,
-                    topFilter == 3,
-                    listOf(Color(0xFF536DFE), Color(0xFF7C4DFF)),
-                ) { onTopFilter(if (topFilter == 3) 0 else 3) }
-                TopCard(
-                    Modifier.weight(1f),
-                    CineIcons.Bolt,
-                    stringResource(R.string.shorts),
-                    shortsCount,
-                    topFilter == 4,
-                    listOf(Color(0xFFFF7043), Color(0xFFFFB300)),
-                ) { onTopFilter(if (topFilter == 4) 0 else 4) }
-            }
+            HomeCards(
+                topFilter = topFilter,
+                favCount = favCount,
+                continueCount = continueCount,
+                filmsCount = filmsCount,
+                shortsCount = shortsCount,
+                resumeVideo = resumeVideo,
+                resumeMs = resumeMs,
+                onTopFilter = onTopFilter,
+                onPlayVideo = onPlayVideo,
+            )
         }
         LazyVerticalGrid(
             state = gridState,
@@ -1640,7 +1628,7 @@ private fun VideoCard(
                         .clip(RoundedCornerShape(11.dp))
                         .background(
                             if (isSelected) Brush.horizontalGradient(
-                                listOf(Color(0xFF7C4DFF), Color(0xFFE040FB))
+                                listOf(LocalAccents.current[0], LocalAccents.current[2])
                             ) else Brush.linearGradient(
                                 listOf(Color(0x66000000), Color(0x66000000))
                             )
@@ -1673,6 +1661,12 @@ private fun VideoCard(
             }
         }
         Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                stringResource(R.string.resume_card),
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalAccents.current[2],
+            )
+            Spacer(Modifier.height(2.dp))
             Text(
                 video.cleanTitle,
                 style = MaterialTheme.typography.bodyMedium,
@@ -1866,13 +1860,187 @@ private fun StreamTab(prefs: Prefs, columns: Int, state: LazyGridState) {
 }
 
 @Composable
+private fun HomeCards(
+    topFilter: Int,
+    favCount: Int,
+    continueCount: Int,
+    filmsCount: Int,
+    shortsCount: Int,
+    resumeVideo: Video?,
+    resumeMs: Long,
+    onTopFilter: (Int) -> Unit,
+    onPlayVideo: (Video) -> Unit,
+) {
+    val view = LocalView.current
+    var spread by remember { mutableStateOf(false) }
+    LaunchedEffect(spread) {
+        if (spread) {
+            delay(5000)
+            spread = false
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DeckRow(
+            Modifier.fillMaxWidth().height(60.dp),
+            Icons.Filled.Star,
+            stringResource(R.string.favorites),
+            favCount.toString(),
+            topFilter == 2,
+            big = true,
+        ) { tapHaptic(view); onTopFilter(if (topFilter == 2) 0 else 2) }
+        if (resumeVideo != null) {
+            ContinueCard(resumeVideo, resumeMs) { tapHaptic(view); onPlayVideo(resumeVideo) }
+        }
+        val labelRecent = stringResource(R.string.continue_watching)
+        val labelFilms = stringResource(R.string.films)
+        val labelShorts = stringResource(R.string.shorts)
+        if (spread) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SpreadItem(0) {
+                    DeckRow(Modifier.fillMaxWidth().height(44.dp), Icons.Filled.PlayArrow, labelRecent, continueCount.toString(), topFilter == 1, big = false) {
+                        tapHaptic(view); onTopFilter(if (topFilter == 1) 0 else 1); spread = false
+                    }
+                }
+                SpreadItem(1) {
+                    DeckRow(Modifier.fillMaxWidth().height(44.dp), CineIcons.Movie, labelFilms, filmsCount.toString(), topFilter == 3, big = false) {
+                        tapHaptic(view); onTopFilter(if (topFilter == 3) 0 else 3); spread = false
+                    }
+                }
+                SpreadItem(2) {
+                    DeckRow(Modifier.fillMaxWidth().height(44.dp), CineIcons.Bolt, labelShorts, shortsCount.toString(), topFilter == 4, big = false) {
+                        tapHaptic(view); onTopFilter(if (topFilter == 4) 0 else 4); spread = false
+                    }
+                }
+            }
+        } else {
+            // stacked deck: front card on top, two more peek out below it
+            val frontLabel = when (topFilter) {
+                1 -> labelRecent
+                3 -> labelFilms
+                4 -> labelShorts
+                else -> labelRecent + " \u00B7 " + labelFilms + " \u00B7 " + labelShorts
+            }
+            Box(Modifier.fillMaxWidth().height(60.dp)) {
+                for (i in 2 downTo 0) {
+                    val inset = (i * 10).dp
+                    Box(
+                        Modifier
+                            .padding(start = inset, end = inset)
+                            .offset(y = (i * 8).dp)
+                            .fillMaxWidth()
+                            .height(44.dp),
+                    ) {
+                        if (i == 0) {
+                            DeckRow(
+                                Modifier.fillMaxSize(),
+                                Icons.Filled.PlayArrow,
+                                frontLabel,
+                                "3",
+                                topFilter == 1 || topFilter == 3 || topFilter == 4,
+                                big = false,
+                            ) { tapHaptic(view); spread = true }
+                        } else {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, LocalAccents.current[2].copy(alpha = 0.2f), RoundedCornerShape(22.dp)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpreadItem(index: Int, content: @Composable () -> Unit) {
+    val a = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(index * 40L)
+        a.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+    }
+    Box(
+        Modifier.graphicsLayer {
+            alpha = a.value
+            translationY = (1f - a.value) * -14.dp.toPx()
+        },
+    ) { content() }
+}
+
+@Composable
+private fun DeckRow(
+    modifier: Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    count: String,
+    active: Boolean,
+    big: Boolean,
+    onClick: () -> Unit,
+) {
+    val acc = LocalAccents.current
+    val shape = RoundedCornerShape(22.dp)
+    val bg = if (active) Brush.horizontalGradient(listOf(acc[0], acc[2]))
+    else Brush.horizontalGradient(
+        listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+        )
+    )
+    Row(
+        modifier
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, acc[2].copy(alpha = 0.25f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (big) 12.dp else 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (big) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(19.dp))
+                    .background(Brush.horizontalGradient(listOf(acc[0], acc[2]))),
+                contentAlignment = Alignment.Center,
+            ) { Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp)) }
+            Spacer(Modifier.width(12.dp))
+        } else {
+            Icon(icon, null, tint = if (active) Color.White else acc[2], modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(12.dp))
+        }
+        Text(
+            label,
+            modifier = Modifier.weight(1f),
+            style = if (big) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+            color = if (active) Color.White else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            count,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) Color(0xCCFFFFFF) else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun ContinueCard(video: Video, resumeMs: Long, onClick: () -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .border(1.dp, LocalAccents.current[2].copy(alpha = 0.25f), RoundedCornerShape(22.dp))
             .clickable(onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1900,7 +2068,7 @@ private fun ContinueCard(video: Video, resumeMs: Long, onClick: () -> Unit) {
                     .clip(RoundedCornerShape(15.dp))
                     .background(
                         Brush.horizontalGradient(
-                            listOf(Color(0xFF7C4DFF), Color(0xFFE040FB))
+                            listOf(LocalAccents.current[0], LocalAccents.current[2])
                         )
                     ),
                 contentAlignment = Alignment.Center,
@@ -2198,6 +2366,7 @@ private fun SettingsScreen(
     val context = LocalContext.current
     val view = LocalView.current
     var auto by remember { mutableStateOf(prefs.autoNext) }
+    var dbgScrub by remember { mutableStateOf(prefs.debugScrub) }
     var hapt by remember { mutableStateOf(prefs.haptics) }
     var lang by remember { mutableStateOf(prefs.language) }
     var themePref by remember { mutableStateOf(prefs.theme) }
@@ -2279,6 +2448,31 @@ private fun SettingsScreen(
                 Switch(
                     checked = auto,
                     onCheckedChange = { auto = it; prefs.autoNext = it },
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        dbgScrub = !dbgScrub
+                        prefs.debugScrub = dbgScrub
+                        tapHaptic(view)
+                    }
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(CineIcons.Movie, null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    stringResource(R.string.debug_scrub),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = dbgScrub,
+                    onCheckedChange = { dbgScrub = it; prefs.debugScrub = it },
                 )
             }
             Row(

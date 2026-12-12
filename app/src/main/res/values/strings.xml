@@ -126,7 +126,7 @@
     <string name="palette_violet">Violet</string>
     <string name="palette_ocean">Ocean</string>
     <string name="palette_sunset">Sunset</string>
-    <string name="palette_rose">Rose</string>
+    <string name="palette_rose">Rose Dusk</string>
     <string name="no_continue">Nothing to continue yet</string>
     <string name="no_new">No new videos</string>
     <string name="no_films">No films</string>
@@ -143,4 +143,6 @@
     <string name="move_failed">Move failed</string>
     <string name="unhidden">Restored</string>
     <string name="delete_videos_body">Delete %1$d videos?</string>
+    <string name="debug_scrub">Seek debug line (applies next video)</string>
+    <string name="resume_card">Continue watching</string>
 </resources>
